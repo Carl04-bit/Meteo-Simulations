@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BASE_DIR="$(cd "$(dirname "${SELF}")/.." && pwd)"
+METEO_QUIET=1 source "${BASE_DIR}/env.sh"
+
+CHECK_BINS=0
+STRICT=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --check-bins) CHECK_BINS=1 ;;
+        --strict)     STRICT=1 ;;
+        -h|--help)
+            echo "Usage: meteo-doctor [--check-bins] [--strict]"
+            exit 0 ;;
+        *) echo "Unknown arg: $1"; exit 1 ;;
+    esac
+    shift
+done
+
+FAILS=0
+WARNS=0
+
+report() {
+    local status="$1" item="$2" detail="$3"
+    printf "[%-4s] %-22s %s\n" "${status}" "${item}" "${detail}"
+    [[ "${status}" == "FAIL" ]] && FAILS=$((FAILS + 1))
+    [[ "${status}" == "WARN" ]] && WARNS=$((WARNS + 1))
+    return 0
+}
+
+gcc_major() {
+    local out
+    out="$("$1" -dumpversion 2>/dev/null || true)"
+    echo "${out%%.*}"
+}
+
+echo "==> Meteo-Simulations Health Check (${METEO_HOME})"
+
+# 1. Required system tools
+for tool in gcc g++ gfortran cpp make m4 perl git awk sed tar gzip curl wget; do
+    if p="$(command -v "${tool}" 2>/dev/null)"; then
+        report "OK" "tool:${tool}" "${p}"
+    else
+        report "FAIL" "tool:${tool}" "missing (run: meteo install deps)"
+    fi
+done
+
+if csh_p="$(command -v csh 2>/dev/null || command -v tcsh 2>/dev/null)"; then
+    report "OK" "tool:csh/tcsh" "${csh_p}"
+else
+    report "FAIL" "tool:csh/tcsh" "missing (run: meteo install deps)"
+fi
+
+# 2. Compilers & dialect notes
+CC_BIN="${CC:-gcc}"
+FC_BIN="${FC:-gfortran}"
+GCC_V="$(gcc_major "${CC_BIN}")"
+GF_V="$(gcc_major "${FC_BIN}")"
+
+if [[ -n "${GCC_V}" && -n "${GF_V}" ]]; then
+    if [[ "${GCC_V}" == "${GF_V}" ]]; then
+        report "OK" "compiler_match" "${CC_BIN}=${GCC_V}, ${FC_BIN}=${GF_V}"
+    else
+        report "FAIL" "compiler_match" "mismatch: ${CC_BIN}=${GCC_V} vs ${FC_BIN}=${GF_V}"
+    fi
+    [[ "${GF_V}" -ge 10 ]] 2>/dev/null && \
+        report "INFO" "gfortran_dialect" "gfortran ${GF_V}+ detected (legacy code may need -fallow-argument-mismatch)"
+    [[ "${GCC_V}" -ge 15 ]] 2>/dev/null && \
+        report "INFO" "gcc_c23" "GCC ${GCC_V}+ defaults to C23 (WRF v4.7.1+ handles this; older code needs -std=gnu17)"
+fi
+
+# 3. MPI wrapper
+if MPIF90="$(command -v mpif90 2>/dev/null)"; then
+    MPI_SHOW="$(mpif90 -show 2>/dev/null || echo "unavailable")"
+    MPI_WRAP="$(awk '{print $1}' <<< "${MPI_SHOW}")"
+    MPI_V=""
+    if command -v "${MPI_WRAP}" >/dev/null 2>&1; then
+        MPI_V="$(gcc_major "${MPI_WRAP}")"
+    fi
+    if [[ -n "${GF_V}" && -n "${MPI_V}" && "${MPI_V}" != "${GF_V}" ]]; then
+        report "FAIL" "mpi_wrapper" "${MPIF90} wraps ${MPI_WRAP} (v${MPI_V}) != ${FC_BIN} (v${GF_V})"
+    else
+        report "OK" "mpi_wrapper" "${MPIF90} -> ${MPI_SHOW}"
+    fi
+else
+    report "FAIL" "mpi_wrapper" "mpif90 not found (run: meteo install deps)"
+fi
+
+# 4. NetCDF & PnetCDF
+if command -v nc-config >/dev/null 2>&1; then
+    report "OK" "lib:netcdf-c" "$(nc-config --version 2>/dev/null || echo unknown) ($(nc-config --prefix 2>/dev/null || echo unknown))"
+else
+    report "WARN" "lib:netcdf-c" "nc-config not found (install libnetcdf-dev)"
+fi
+
+if command -v nf-config >/dev/null 2>&1; then
+    report "OK" "lib:netcdf-fortran" "$(nf-config --version 2>/dev/null || echo unknown)"
+else
+    report "WARN" "lib:netcdf-fortran" "nf-config not found (install libnetcdff-dev)"
+fi
+
+if [[ -n "${PNETCDF:-}" && ( -f "${PNETCDF}/include/pnetcdf.h" || -f "/usr/include/pnetcdf.h" ) ]]; then
+    report "OK" "lib:pnetcdf" "PNETCDF=${PNETCDF} (ready for MPAS SMIOL)"
+else
+    report "WARN" "lib:pnetcdf" "PnetCDF header missing (needed for MPAS SMIOL; install libpnetcdf-dev)"
+fi
+
+# 5. Environment hygiene
+for var in NETCDF PNETCDF PIO HDF5 JASPERLIB JASPERINC WRF_DIR; do
+    val="${!var:-}"
+    [[ -z "${val}" ]] && continue
+    if [[ "${var}" == "PIO" && "${MPAS_USE_PIO2}" != "1" ]]; then
+        report "WARN" "env:PIO" "set to ${val} while MPAS_USE_PIO2=0 (installer will unset PIO for SMIOL)"
+    elif [[ "${val}" != "${METEO_HOME}"* && "${val}" != "/usr" && "${val}" != "/usr/"* ]]; then
+        report "WARN" "env:${var}" "points to ${val} (may clash with ${METEO_HOME})"
+    fi
+done
+
+# 6. Disk & RAM sizing
+CHECK_PATH="${METEO_HOME}"
+while [[ ! -e "${CHECK_PATH}" && "${CHECK_PATH}" != "/" ]]; do
+    CHECK_PATH="$(dirname "${CHECK_PATH}")"
+done
+FREE_GB="$(df -Pk "${CHECK_PATH}" | awk 'NR==2 {print int($4/1024/1024)}')"
+if [[ "${FREE_GB}" -ge 40 ]]; then
+    report "OK" "disk_free" "${FREE_GB} GB free at ${CHECK_PATH}"
+elif [[ "${FREE_GB}" -ge 15 ]]; then
+    report "OK" "disk_free" "${FREE_GB} GB free (fine for software; >= 40 GB recommended if adding WPS_GEOG)"
+else
+    report "WARN" "disk_free" "only ${FREE_GB} GB free at ${CHECK_PATH} (may run out of space during builds)"
+fi
+
+if [[ -r /proc/meminfo ]]; then
+    CPUS="$(nproc 2>/dev/null || echo 2)"
+    MEM_GB="$(awk '/MemTotal:/ {print int($2/1024/1024)}' /proc/meminfo)"
+    SAFE_JOBS=$(( MEM_GB / 2 ))
+    [[ "${SAFE_JOBS}" -lt 1 ]] && SAFE_JOBS=1
+    [[ "${SAFE_JOBS}" -gt "${CPUS}" ]] && SAFE_JOBS="${CPUS}"
+    if [[ "${MEM_GB}" -ge 6 ]]; then
+        report "OK" "memory" "${MEM_GB} GB RAM, ${CPUS} CPU(s) -> recommended --jobs ${SAFE_JOBS}"
+    else
+        report "WARN" "memory" "${MEM_GB} GB RAM, ${CPUS} CPU(s) -> use --jobs ${SAFE_JOBS} to avoid OOM kills"
+    fi
+fi
+
+# 7. Installed binaries & dynamic-link audit (no weather data required)
+if [[ "${CHECK_BINS}" -eq 1 ]]; then
+    echo ""
+    echo "==> Auditing installed software (existence + shared libraries)..."
+    BINS=(
+        "${WRF_DIR}/main/wrf.exe"
+        "${WRF_DIR}/main/real.exe"
+        "${WPS_DIR}/geogrid.exe"
+        "${WPS_DIR}/ungrib.exe"
+        "${WPS_DIR}/metgrid.exe"
+        "${CM1_DIR}/run/cm1.exe"
+        "${MPAS_DIR}/init_atmosphere_model"
+        "${MPAS_DIR}/atmosphere_model"
+    )
+    for b in "${BINS[@]}"; do
+        name="$(basename "${b}")"
+        if [[ ! -e "${b}" ]]; then
+            report "INFO" "bin:${name}" "not installed"
+        elif [[ ! -x "${b}" ]]; then
+            report "FAIL" "bin:${name}" "exists but is not executable"
+        else
+            missing="$(ldd "${b}" 2>/dev/null | grep "not found" || true)"
+            if [[ -n "${missing}" ]]; then
+                report "FAIL" "ldd:${name}" "missing lib(s): $(tr '\n' '; ' <<< "${missing}")"
+            else
+                report "OK" "bin:${name}" "ready (all libraries resolved)"
+            fi
+        fi
+    done
+
+    if command -v mpirun >/dev/null 2>&1; then
+        if mpirun -np 1 true >/dev/null 2>&1; then
+            report "OK" "mpi_launch" "mpirun -np 1 succeeded"
+        else
+            report "WARN" "mpi_launch" "mpirun -np 1 returned an error"
+        fi
+    fi
+
+    if [[ -d "${GEOG_DIR}/topo_30s" ]]; then
+        report "OK" "data:WPS_GEOG" "installed at ${GEOG_DIR}"
+    else
+        report "INFO" "data:WPS_GEOG" "not installed (optional static map data, ~30 GB)"
+    fi
+fi
+
+echo ""
+echo "==> Summary: ${FAILS} failure(s), ${WARNS} warning(s)."
+if [[ "${FAILS}" -gt 0 ]] || { [[ "${STRICT}" -eq 1 && "${WARNS}" -gt 0 ]]; }; then
+    exit 1
+fi
