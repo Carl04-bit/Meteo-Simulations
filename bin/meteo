@@ -24,7 +24,7 @@ ui_msg() {
 ui_yesno() {
     local title="$1" body="$2"
     if [[ "${USE_TUI}" -eq 1 ]]; then
-        whiptail --title "${title}" --yesno "${body}" 13 74
+        whiptail --title "${title}" --yesno "${body}" 14 74
     else
         local ans=""
         echo ""
@@ -143,10 +143,11 @@ wizard_install() {
         "0" "Back" || return 0
 
     local targets=()
+    local has_cm1=0
     case "${UI_RESULT}" in
-        1) targets=("all") ;;
+        1) targets=("all"); has_cm1=1 ;;
         2) targets=("deps" "wrf" "wps") ;;
-        3) targets=("deps" "cm1") ;;
+        3) targets=("deps" "cm1"); has_cm1=1 ;;
         4) targets=("deps" "mpas") ;;
         5) targets=("deps" "mpas" "ungrib") ;;
         6) targets=("geog") ;;
@@ -155,7 +156,8 @@ wizard_install() {
     esac
 
     local job_flag=()
-    if [[ "${UI_RESULT}" =~ ^[1-5]$ ]]; then
+    local selected_action="${targets[*]}"
+    if [[ "${selected_action}" != "geog" && "${selected_action}" != "deps" ]]; then
         ui_menu "Install Speed / Memory Mode" "How aggressively should compilation run?" \
             "auto" "Automatic safe speed (recommended)" \
             "1"    "Low-memory safe mode (1 job — best for small VMs)" \
@@ -165,8 +167,13 @@ wizard_install() {
         fi
     fi
 
-    ui_yesno "Ready to Install" \
-        "This may take 20-90 minutes depending on your selection and CPU.\n\nIf asked for your password, nothing appears as you type — just type it and press Enter.\n\nContinue?" || return 0
+    local confirm_text="This may take 20-90 minutes depending on your selection and CPU."
+    if [[ "${has_cm1}" -eq 1 ]]; then
+        confirm_text="After CM1 finishes downloading and extracting (before make), you will be prompted in the terminal to choose isnd, init3d, and iwnd — or enter 0 to keep defaults.\n\n${confirm_text}"
+    fi
+    confirm_text="${confirm_text}\n\nIf asked for your password, nothing appears as you type — just type it and press Enter.\n\nContinue?"
+
+    ui_yesno "Ready to Install" "${confirm_text}" || return 0
 
     echo ""
     echo "==> Running: install.sh ${targets[*]} ${job_flag[*]}"
@@ -245,6 +252,7 @@ case "${1:-menu}" in
     -h|--help|help)
         echo "Type 'meteo' to open the guided menu, or use:"
         echo "  meteo install [all|deps|wrf|wps|ungrib|cm1|mpas|geog] [--with-geog] [--with-pio2] [--jobs N]"
+        echo "  CM1 options:  --cm1-isnd N | --cm1-init3d N | --cm1-iwnd N | --cm1-skip-prompt | --cm1-base [default|isnd7] | --cm1-edit-base | --cm1-rebuild"
         echo "  meteo status | meteo doctor [--check-bins] [--strict] | meteo fix [log] | meteo bundle [out.tar.gz]" ;;
     *)
         echo "Unknown command '$1'. Type 'meteo' to open the guided menu or 'meteo help'."
