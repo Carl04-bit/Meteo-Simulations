@@ -1,0 +1,14 @@
+# Format: ID|||MODEL|||GNU_ERE_REGEX|||CAUSE|||FIX
+# Lines starting with '#' and blank lines are ignored. Keep exactly 4 '|||' delimiters per line.
+GFORT_ARG_MISMATCH|||wrf/libs|||Type mismatch between actual argument|Rank mismatch in argument|||gfortran 10+ rejected legacy Fortran argument mismatches.|||Add -fallow-argument-mismatch -fallow-invalid-boz to FFLAGS/FCFLAGS, or use a newer pinned release.
+GCC15_C23_DECL|||wrf/wps|||too many arguments to function|conflicting types for|||GCC 15 defaults to C23, breaking older K&R-style C declarations (pre-WRF v4.7.1).|||Use WRF v4.7.1+ (default 4.8.1 in config.env) or pass -std=gnu17 in CFLAGS.
+OOM_KILLED|||general|||fatal error: Killed signal terminated|Cannot allocate memory|\bKilled\b|||Linux ran out of memory during a parallel compile job.|||Re-run the installer with --jobs 1 or --jobs 2 (or give the VM more RAM).
+DISK_FULL|||general|||No space left on device|||The disk ran out of free space during download or compilation.|||Free disk space (check with df -h) or expand the VM disk before retrying.
+NETCDF_MISMATCH|||mpas/wrf|||undefined reference to .nc_inq_var_filter|||Mismatched netCDF-C and netCDF-Fortran versions or conflicting NETCDF path.|||Align libnetcdf-dev and libnetcdff-dev (check env vars with meteo doctor).
+NETCDF_FORTRAN_SPLIT|||wps/wrf/cm1|||undefined reference to .nf_|cannot find -lnetcdff|||Split Fortran NetCDF library (-lnetcdff) is missing from link flags.|||Install libnetcdff-dev and ensure -lnetcdff precedes -lnetcdf.
+PIO_TIMING|||mpas|||GPTL|pio_init.*timing|PIO.*timing initialization|||ParallelIO 2.x was compiled with default timing enabled.|||Rebuild ParallelIO with -DPIO_ENABLE_TIMING=OFF, or unset PIO to use MPAS built-in SMIOL.
+WPS_GRIB2_MISSING|||wps|||cannot find -l(jasper|png|z)|||External GRIB2 libraries are missing or incompatible.|||Let WPS use --build-grib2-libs, or verify libpng-dev, zlib1g-dev, and JasPer paths.
+WRF_DIR_MISSING|||wps/ungrib|||Cannot find WRF_DIR|WRF_DIR.*not set|configure\.wrf.*No such file|||This WPS version expects WRF to be built first during configure.|||Install WRF first (or inspect the log and pin a WPS version that supports standalone ungrib).
+MPAS_AUTOCLEAN|||mpas|||CORE=.*does not match|must run.*AUTOCLEAN|||Switching MPAS cores (init_atmosphere vs atmosphere) without cleaning artifacts.|||Re-run make with AUTOCLEAN=true CORE=<core>.
+MISSING_SHARED_LIB|||runtime|||error while loading shared libraries:.*cannot open shared object file|||LD_LIBRARY_PATH is missing a required library directory.|||Open a new terminal (or run: source /opt/Meteo-Simulations/env.sh) and check meteo doctor --check-bins.
+STACK_SEGFAULT|||runtime|||Segmentation fault|SIGSEGV|||Stack-size limit or runtime configuration crashed the executable.|||Ensure ulimit -s unlimited is active (loaded automatically by env.sh).
