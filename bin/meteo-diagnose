@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BASE_DIR="$(cd "$(dirname "${SELF}")/.." && pwd)"
+METEO_QUIET=1 source "${BASE_DIR}/env.sh"
+
+RULES_FILE="${BASE_DIR}/share/error-rules.db"
+LOG_FILE=""
+BUNDLE_OUT=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --rules)  RULES_FILE="$2"; shift ;;
+        --bundle)
+            if [[ $# -ge 2 && "$2" != -* ]]; then
+                BUNDLE_OUT="$2"; shift
+            else
+                BUNDLE_OUT="${HOME}/meteo-help-bundle-$(date -u +%Y%m%d_%H%M%S).tar.gz"
+            fi ;;
+        -h|--help)
+            echo "Usage:"
+            echo "  meteo-diagnose [path/to/file.log] [--rules path/to/error-rules.db]"
+            echo "  meteo-diagnose --bundle [output.tar.gz] [path/to/file.log]"
+            exit 0 ;;
+        *) LOG_FILE="$1" ;;
+    esac
+    shift
+done
+
+if [[ -z "${LOG_FILE}" && -d "${METEO_HOME}/logs" ]]; then
+    LOG_FILE="$(find "${METEO_HOME}/logs" -maxdepth 1 -type f -name '*.log' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2- || true)"
+fi
+
+if [[ -n "${BUNDLE_OUT}" ]]; then
+    TMP_DIR="$(mktemp -d)"
+    trap 'rm -rf "${TMP_DIR}"' EXIT
+    env | sort | grep -Eiv '(TOKEN|KEY|PASS|SECRET)=' > "${TMP_DIR}/env_redacted.txt" || true
+    {
+        echo "=== Date ==="; date -u
+        echo "=== OS ==="; uname -a
+        echo "=== GCC ==="; gcc --version | head -n 1 || true
+        echo "=== gfortran ==="; gfortran --version | head -n 1 || true
+        echo "=== mpif90 -show ==="; mpif90 -show || true
+        echo "=== nc-config ==="; nc-config --version || true
+    } > "${TMP_DIR}/versions.txt" 2>&1
+    "${BASE_DIR}/bin/meteo-doctor" --check-bins > "${TMP_DIR}/doctor.txt" 2>&1 || true
+    mkdir -p "${TMP_DIR}/logs" "${TMP_DIR}/configs"
+    [[ -d "${METEO_HOME}/logs" ]] && cp -a "${METEO_HOME}/logs/"*.log "${TMP_DIR}/logs/" 2>/dev/null || true
+    [[ -n "${LOG_FILE}" && -f "${LOG_FILE}" ]] && cp -a "${LOG_FILE}" "${TMP_DIR}/logs/" 2>/dev/null || true
+    for cfg in "${WRF_DIR}/configure.wrf" "${WPS_DIR}/configure.wps" "${CM1_DIR}/src/Makefile"; do
+        [[ -f "${cfg}" ]] && cp -a "${cfg}" "${TMP_DIR}/configs/$(basename "$(dirname "${cfg}")")_$(basename "${cfg}")" || true
+    done
+    tar -czf "${BUNDLE_OUT}" -C "${TMP_DIR}" .
+    echo "==> Created help file: ${BUNDLE_OUT}"
+    [[ -z "${LOG_FILE}" ]] && exit 0
+fi
+
+if [[ -z "${LOG_FILE}" || ! -f "${LOG_FILE}" ]]; then
+    echo "No installation log found yet (checked ${METEO_HOME}/logs/)."
+    exit 1
+fi
+[[ -f "${RULES_FILE}" ]] || { echo "Error: Rules file not found: ${RULES_FILE}"; exit 1; }
+
+echo "==> Scanning ${LOG_FILE}"
+FOUND=0
+
+while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    [[ -z "${line}" || "${line}" == \#* ]] && continue
+
+    id="${line%%|||*}"; rest="${line#*|||}"
+    model="${rest%%|||*}"; rest="${rest#*|||}"
+    pattern="${rest%%|||*}"; rest="${rest#*|||}"
+    cause="${rest%%|||*}"; fix="${rest#*|||}"
+
+    match="$(grep -Ein -m 1 -e "${pattern}" "${LOG_FILE}" 2>/dev/null || true)"
+    if [[ -n "${match}" ]]; then
+        FOUND=$((FOUND + 1))
+        lineno="${match%%:*}"
+        start=$(( lineno > 1 ? lineno - 1 : 1 ))
+        end=$(( lineno + 2 ))
+        echo ""
+        echo "[${id}] (${model}, line ${lineno})"
+        echo "  Cause: ${cause}"
+        echo "  Fix:   ${fix}"
+        echo "  Log:"
+        sed -n "${start},${end}p" "${LOG_FILE}" | sed 's/^/    /'
+    fi
+done < "${RULES_FILE}"
+
+if [[ "${FOUND}" -eq 0 ]]; then
+    echo ""
+    echo "No known error pattern matched in ${LOG_FILE}."
+    echo "--- Last 30 lines ---"
+    tail -n 30 "${LOG_FILE}"
+    echo ""
+    echo "Tip: run 'meteo bundle' to save a help file for email support."
+fi
