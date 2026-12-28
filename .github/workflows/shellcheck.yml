@@ -1,0 +1,102 @@
+name: Lint & Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    name: Bash syntax, ShellCheck & rules DB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure ShellCheck is available
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck --version
+
+      - name: Collect shell scripts
+        id: files
+        run: |
+          mapfile -t scripts < <(
+            find . -maxdepth 3 -type f \( -name '*.sh' -o -name 'config.env' -o -path './bin/*' \) \
+              -not -path './.git/*' | sort
+          )
+          printf 'Checking %d script(s):\n' "${#scripts[@]}"
+          printf '  %s\n' "${scripts[@]}"
+          {
+            echo "list<<EOF"
+            printf '%s\n' "${scripts[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Syntax check (bash -n)
+        run: |
+          while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            bash -n "$f"
+          done <<< "${{ steps.files.outputs.list }}"
+
+      - name: Run ShellCheck
+        run: |
+          # Exclude SC1091 because runtime source paths (${METEO_HOME}/env.sh) are dynamic
+          mapfile -t scripts <<< "${{ steps.files.outputs.list }}"
+          shellcheck --shell=bash --severity=warning --exclude=SC1091 "${scripts[@]}"
+
+      - name: Validate share/error-rules.db
+        run: |
+          bad=0
+          lineno=0
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            lineno=$((lineno + 1))
+            line="${line%$'\r'}"
+            [[ -z "$line" || "$line" == \#* ]] && continue
+
+            if [[ "$line" == *"||||"* ]]; then
+              echo "::error file=share/error-rules.db,line=${lineno}::Found '||||' (stray pipe typo); expected '|||'."
+              bad=1
+              continue
+            fi
+
+            sep_only="${line//|||/}"
+            if (( (${#line} - ${#sep_only}) != 12 )); then
+              echo "::error file=share/error-rules.db,line=${lineno}::Expected exactly 4 '|||' delimiters (5 fields)."
+              bad=1
+              continue
+            fi
+
+            id="${line%%|||*}";      rest="${line#*|||}"
+            model="${rest%%|||*}";   rest="${rest#*|||}"
+            pattern="${rest%%|||*}"; rest="${rest#*|||}"
+            cause="${rest%%|||*}";   fix="${rest#*|||}"
+
+            if [[ -z "$id" || -z "$model" || -z "$pattern" || -z "$cause" || -z "$fix" ]]; then
+              echo "::error file=share/error-rules.db,line=${lineno}::One or more fields are empty."
+              bad=1
+              continue
+            fi
+
+            rc=0
+            grep -Eq -e "$pattern" </dev/null || rc=$?
+            if [[ "$rc" -eq 2 ]]; then
+              echo "::error file=share/error-rules.db,line=${lineno}::Invalid GNU ERE regex: ${pattern}"
+              bad=1
+            fi
+          done < share/error-rules.db
+
+          exit "$bad"
