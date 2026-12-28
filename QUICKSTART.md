@@ -6,14 +6,9 @@
 **Working space:** `$HOME/meteo_workspace/<case>` (or `/scratch/METEO/$USER/cases/<case>` on shared servers).  
 **Input data:** User-provided GRIB/FNL/ERA5 files (for WRF/MPAS real-data runs) and MPAS mesh files.  
 
-> **Important:** Work **one stage at a time**. Inspect logs, dimensions, and namelists at every **Gate** before advancing. A clean exit code is not proof of scientifically valid output.  
 > **New to Linux?** You can type `meteo` anytime to check what is installed, verify libraries, diagnose a failed log in plain English, or create a help bundle.
 
 ---
-
-## Prerequisites
-
-Your account must be able to read/execute `/opt/Meteo-Simulations/` and write to your workspace directory (`$HOME/meteo_workspace/` or your assigned `/scratch` path). For real-data **WRF** domains or **MPAS** static terrain generation, optional static map data (`/opt/Meteo-Simulations/WPS_GEOG/`) must also be installed (`meteo install geog` by an administrator).
 
 In a new terminal session, load the environment and initialize your helper variables (new Bash logins auto-load `env.sh`, but sourcing explicitly confirms everything is active):
 
