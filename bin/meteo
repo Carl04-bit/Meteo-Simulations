@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BASE_DIR="$(cd "$(dirname "${SELF}")/.." && pwd)"
+METEO_QUIET=1 source "${BASE_DIR}/env.sh"
+
+USE_TUI=0
+if [[ -t 0 && -t 1 ]] && command -v whiptail >/dev/null 2>&1; then
+    USE_TUI=1
+fi
+
+UI_RESULT=""
+
+ui_msg() {
+    local title="$1" body="$2"
+    if [[ "${USE_TUI}" -eq 1 ]]; then
+        whiptail --title "${title}" --msgbox "${body}" 14 74
+    else
+        echo ""; echo "=== ${title} ==="; echo "${body}"; echo ""
+    fi
+}
+
+ui_yesno() {
+    local title="$1" body="$2"
+    if [[ "${USE_TUI}" -eq 1 ]]; then
+        whiptail --title "${title}" --yesno "${body}" 13 74
+    else
+        local ans=""
+        echo ""
+        read -r -p "${body} [y/N]: " ans || return 1
+        [[ "${ans}" =~ ^[Yy]$ ]]
+    fi
+}
+
+ui_input() {
+    local title="$1" prompt="$2" default_val="${3:-}"
+    if [[ "${USE_TUI}" -eq 1 ]]; then
+        UI_RESULT="$(whiptail --title "${title}" --inputbox "${prompt}" 12 74 "${default_val}" 3>&1 1>&2 2>&3)" || return 1
+    else
+        local ans=""
+        echo ""
+        if [[ -n "${default_val}" ]]; then
+            read -r -p "${prompt} [${default_val}]: " ans || return 1
+            UI_RESULT="${ans:-${default_val}}"
+        else
+            read -r -p "${prompt}: " ans || return 1
+            UI_RESULT="${ans}"
+        fi
+    fi
+    return 0
+}
+
+ui_menu() {
+    local title="$1" prompt="$2"
+    shift 2
+    if [[ "${USE_TUI}" -eq 1 ]]; then
+        UI_RESULT="$(whiptail --title "${title}" --menu "${prompt}" 18 76 9 "$@" 3>&1 1>&2 2>&3)" || return 1
+        return 0
+    fi
+
+    echo ""
+    echo "=== ${title} ==="
+    echo "${prompt}"
+    local args=("$@")
+    local i
+    for (( i=0; i<${#args[@]}; i+=2 )); do
+        printf "  %s) %s\n" "${args[i]}" "${args[i+1]}"
+    done
+    local pick=""
+    while true; do
+        read -r -p "Choose an option (or 'q' to go back): " pick || return 1
+        [[ "${pick}" == "q" || "${pick}" == "Q" ]] && return 1
+        for (( i=0; i<${#args[@]}; i+=2 )); do
+            if [[ "${pick}" == "${args[i]}" ]]; then
+                UI_RESULT="${pick}"
+                return 0
+            fi
+        done
+        echo "  Please type one of the choices shown above."
+    done
+}
+
+pause_screen() {
+    echo ""
+    read -r -p "Press Enter to return to the menu..." _ || true
+}
+
+clean_path() {
+    local p="$1"
+    p="${p#"${p%%[![:space:]]*}"}"
+    p="${p%"${p##*[![:space:]]}"}"
+    if [[ ( "${p}" == \'*\' ) || ( "${p}" == \"*\" ) ]]; then
+        p="${p:1:${#p}-2}"
+    fi
+    [[ "${p}" == "~/"* ]] && p="${HOME}/${p#~/}"
+    echo "${p}"
+}
+
+show_status() {
+    echo ""
+    echo "=== Meteo-Simulations Installed Software Summary ==="
+    echo "Install folder: ${METEO_HOME}"
+    echo "Build logs:     ${METEO_HOME}/logs"
+    echo ""
+    local check
+    check() {
+        local label="$1" path="$2"
+        if [[ -x "${path}" || -d "${path}" ]]; then
+            printf "  [INSTALLED]  %-28s %s\n" "${label}" "${path}"
+        else
+            printf "  [NOT YET]    %-28s\n" "${label}"
+        fi
+    }
+    check "WRF (wrf.exe)"              "${WRF_DIR}/main/wrf.exe"
+    check "WRF (real.exe)"             "${WRF_DIR}/main/real.exe"
+    check "WPS (geogrid.exe)"          "${WPS_DIR}/geogrid.exe"
+    check "WPS (ungrib.exe)"           "${WPS_DIR}/ungrib.exe"
+    check "WPS (metgrid.exe)"          "${WPS_DIR}/metgrid.exe"
+    check "CM1 (cm1.exe)"              "${CM1_DIR}/run/cm1.exe"
+    check "MPAS (init_atmosphere)"     "${MPAS_DIR}/init_atmosphere_model"
+    check "MPAS (atmosphere)"          "${MPAS_DIR}/atmosphere_model"
+    check "Static Map Data (WPS_GEOG)" "${GEOG_DIR}/topo_30s"
+    echo ""
+}
+
+wizard_install() {
+    local install_sh="${BASE_DIR}/install.sh"
+    if [[ ! -f "${install_sh}" ]]; then
+        ui_msg "Installer Not Found" "Could not find install.sh in ${BASE_DIR}. Run 'bash setup.sh' from the Meteo-Simulations folder."
+        return 0
+    fi
+
+    ui_menu "Install or Update Software" "What would you like to install?" \
+        "1" "Everything: WRF + WPS + CM1 + MPAS (software only)" \
+        "2" "WRF + full WPS (software only)" \
+        "3" "CM1 only (idealized storm model)" \
+        "4" "MPAS only (init_atmosphere + atmosphere)" \
+        "5" "MPAS + standalone WPS ungrib (no WRF)" \
+        "6" "Optional static map data (WPS_GEOG, ~30 GB)" \
+        "7" "System packages only (compilers, MPI, NetCDF, PnetCDF)" \
+        "0" "Back" || return 0
+
+    local targets=()
+    case "${UI_RESULT}" in
+        1) targets=("all") ;;
+        2) targets=("deps" "wrf" "wps") ;;
+        3) targets=("deps" "cm1") ;;
+        4) targets=("deps" "mpas") ;;
+        5) targets=("deps" "mpas" "ungrib") ;;
+        6) targets=("geog") ;;
+        7) targets=("deps") ;;
+        0) return 0 ;;
+    esac
+
+    local job_flag=()
+    if [[ "${UI_RESULT}" =~ ^[1-5]$ ]]; then
+        ui_menu "Install Speed / Memory Mode" "How aggressively should compilation run?" \
+            "auto" "Automatic safe speed (recommended)" \
+            "1"    "Low-memory safe mode (1 job — best for small VMs)" \
+            "2"    "Moderate speed (2 parallel jobs)" || return 0
+        if [[ "${UI_RESULT}" != "auto" ]]; then
+            job_flag=("--jobs" "${UI_RESULT}")
+        fi
+    fi
+
+    ui_yesno "Ready to Install" \
+        "This may take 20-90 minutes depending on your selection and CPU.\n\nIf asked for your password, nothing appears as you type — just type it and press Enter.\n\nContinue?" || return 0
+
+    echo ""
+    echo "==> Running: install.sh ${targets[*]} ${job_flag[*]}"
+    if [[ "$(id -u)" -eq 0 ]]; then
+        bash "${install_sh}" "${targets[@]}" "${job_flag[@]+"${job_flag[@]}"}" || true
+    else
+        echo "Note: Administrator password may be requested (characters stay hidden while typing)."
+        sudo bash "${install_sh}" "${targets[@]}" "${job_flag[@]+"${job_flag[@]}"}" || true
+    fi
+    pause_screen
+}
+
+wizard_troubleshoot() {
+    ui_menu "Fix a Problem / Get Help" "Choose a troubleshooting action:" \
+        "latest" "Explain the latest installation error" \
+        "file"   "Check a specific log file" \
+        "bundle" "Create a help file to email to the maintainer" \
+        "0"      "Back" || return 0
+    case "${UI_RESULT}" in
+        latest)
+            echo ""; "${BASE_DIR}/bin/meteo-diagnose" || true; pause_screen ;;
+        file)
+            ui_input "Log File Path" "Paste or drag & drop the log file path:" "" || return 0
+            local lf
+            lf="$(clean_path "${UI_RESULT}")"
+            echo ""; "${BASE_DIR}/bin/meteo-diagnose" "${lf}" || true; pause_screen ;;
+        bundle)
+            local out="${HOME}/meteo-help-bundle-$(date +%Y%m%d_%H%M%S).tar.gz"
+            echo ""; "${BASE_DIR}/bin/meteo-diagnose" --bundle "${out}" || true
+            echo ""
+            echo "Saved help file to: ${out}"
+            echo "Please email it to: carlbuenaflor09@gmail.com or clbuenaflor@iesm.upd.edu.ph"
+            pause_screen ;;
+        0) return 0 ;;
+    esac
+}
+
+main_menu() {
+    while true; do
+        ui_menu "Meteo-Simulations Software Installer" "Select an action (no Linux commands needed):" \
+            "1" "Install or update software (WRF, WPS, CM1, MPAS)" \
+            "2" "Show what is installed and where it lives" \
+            "3" "Check computer health & verify libraries (ldd)" \
+            "4" "Fix a problem or create a help file to email" \
+            "q" "Exit" || break
+
+        case "${UI_RESULT}" in
+            1) wizard_install ;;
+            2) show_status; pause_screen ;;
+            3) echo ""; "${BASE_DIR}/bin/meteo-doctor" --check-bins || true; pause_screen ;;
+            4) wizard_troubleshoot ;;
+            q) break ;;
+        esac
+    done
+    echo "Tip: Type 'meteo' in any terminal to reopen this menu."
+}
+
+# Direct subcommand passthrough for experienced users
+case "${1:-menu}" in
+    menu)   main_menu ;;
+    status) show_status ;;
+    doctor) shift; exec "${BASE_DIR}/bin/meteo-doctor" "$@" ;;
+    fix)    shift; exec "${BASE_DIR}/bin/meteo-diagnose" "$@" ;;
+    bundle)
+        shift
+        exec "${BASE_DIR}/bin/meteo-diagnose" --bundle "${1:-${HOME}/meteo-help-bundle-$(date +%Y%m%d_%H%M%S).tar.gz}" ;;
+    install)
+        shift
+        if [[ "$(id -u)" -eq 0 ]]; then
+            exec bash "${BASE_DIR}/install.sh" "$@"
+        else
+            echo "Administrator password may be requested (nothing appears as you type)."
+            exec sudo bash "${BASE_DIR}/install.sh" "$@"
+        fi ;;
+    -h|--help|help)
+        echo "Type 'meteo' to open the guided menu, or use:"
+        echo "  meteo install [all|deps|wrf|wps|ungrib|cm1|mpas|geog] [--with-geog] [--with-pio2] [--jobs N]"
+        echo "  meteo status | meteo doctor [--check-bins] [--strict] | meteo fix [log] | meteo bundle [out.tar.gz]" ;;
+    *)
+        echo "Unknown command '$1'. Type 'meteo' to open the guided menu or 'meteo help'."
+        exit 1 ;;
+esac
