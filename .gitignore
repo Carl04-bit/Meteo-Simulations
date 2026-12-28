@@ -1,0 +1,80 @@
+# --- Logs & diagnostics ---
+*.log
+rsl.out.*
+rsl.error.*
+log.atmosphere.*
+log.init_atmosphere.*
+log.*.out
+log.*.err
+
+# --- Support bundles & archives ---
+meteo-help-bundle-*.tar.gz
+nwp-help-bundle-*.tar.gz
+*.tar.gz
+*.tar.bz2
+*.tar.xz
+*.tgz
+*.zip
+
+# --- Weather forcing & WPS intermediate files ---
+*.grib
+*.grib2
+*.grb
+*.grb2
+GRIBFILE.*
+FILE:*
+PRES:*
+SFC:*
+INV:*
+fnl-input-period.json
+
+# --- Model inputs, meshes & simulation outputs ---
+geo_em.*.nc
+met_em.*.nc
+wrfinput_d*
+wrfbdy_d*
+wrfout_d*
+wrfrst_d*
+wrflowinp_d*
+cm1out_*.nc
+*.static.nc
+*.init.nc
+*.grid.nc
+*.lbc.nc
+history.*.nc
+diag.*.nc
+restart.*.nc
+graph.info*
+
+# --- Local workspaces & accidental in-repo installs/builds ---
+meteo_workspace/
+WRF-*/
+WPS-*/
+WPS_GEOG/
+cm1r*/
+MPAS-*/
+jasper-*/
+grib2/
+pnetcdf/
+configure.wrf
+configure.wps
+Makefile.orig
+*.exe
+*.o
+*.mod
+*.a
+*.so
+*.so.*
+
+# --- Backups, local env overrides & OS/editor clutter ---
+# Note: config.env and share/error-rules.db are intentionally tracked.
+.env
+.env.local
+*.bak
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
