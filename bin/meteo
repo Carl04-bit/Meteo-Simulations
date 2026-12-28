@@ -93,6 +93,8 @@ clean_path() {
     if [[ ( "${p}" == \'*\' ) || ( "${p}" == \"*\" ) ]]; then
         p="${p:1:${#p}-2}"
     fi
+    # Intentional literal match for user-typed ~/ paths
+    # shellcheck disable=SC2088
     [[ "${p}" == "~/"* ]] && p="${HOME}/${p#~/}"
     echo "${p}"
 }
@@ -103,7 +105,6 @@ show_status() {
     echo "Install folder: ${METEO_HOME}"
     echo "Build logs:     ${METEO_HOME}/logs"
     echo ""
-    local check
     check() {
         local label="$1" path="$2"
         if [[ -x "${path}" || -d "${path}" ]]; then
@@ -193,7 +194,8 @@ wizard_troubleshoot() {
             lf="$(clean_path "${UI_RESULT}")"
             echo ""; "${BASE_DIR}/bin/meteo-diagnose" "${lf}" || true; pause_screen ;;
         bundle)
-            local out="${HOME}/meteo-help-bundle-$(date +%Y%m%d_%H%M%S).tar.gz"
+            local out
+            out="${HOME}/meteo-help-bundle-$(date +%Y%m%d_%H%M%S).tar.gz"
             echo ""; "${BASE_DIR}/bin/meteo-diagnose" --bundle "${out}" || true
             echo ""
             echo "Saved help file to: ${out}"
