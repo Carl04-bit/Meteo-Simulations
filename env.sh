@@ -6,7 +6,8 @@ source "${SCRIPT_DIR}/config.env"
 
 # Detect NetCDF only if not already set (preserves conflicting env vars for meteo-doctor)
 if [[ -z "${NETCDF:-}" ]] && command -v nc-config >/dev/null 2>&1; then
-    export NETCDF="$(nc-config --prefix)"
+    NETCDF="$(nc-config --prefix)"
+    export NETCDF
 fi
 
 # Detect PnetCDF for MPAS SMIOL
@@ -14,7 +15,8 @@ if [[ -z "${PNETCDF:-}" ]]; then
     if [[ -d "${METEO_HOME}/pnetcdf" ]]; then
         export PNETCDF="${METEO_HOME}/pnetcdf"
     elif command -v pnetcdf-config >/dev/null 2>&1; then
-        export PNETCDF="$(pnetcdf-config --prefix)"
+        PNETCDF="$(pnetcdf-config --prefix)"
+        export PNETCDF
     elif [[ -f "/usr/include/pnetcdf.h" ]]; then
         export PNETCDF="/usr"
     fi
